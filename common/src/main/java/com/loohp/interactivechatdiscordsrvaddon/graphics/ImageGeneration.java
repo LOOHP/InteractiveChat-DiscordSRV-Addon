@@ -1070,7 +1070,7 @@ public class ImageGeneration {
     }
 
     public static BufferedImage getItemToolTipImage(List<ToolTipComponent<?>> prints, ItemStack item) {
-        if (NMSAddon.getInstance().shouldSplitTooltipLines(item)) {
+        if (InteractiveChatDiscordSrvAddon.plugin.splitLongLines && NMSAddon.getInstance().shouldSplitTooltipLines(item)) {
             prints = wrapItemToolTipLines(prints);
         }
         return getToolTipImage(prints, NMSAddon.getInstance().getCustomTooltipResourceLocation(item));
