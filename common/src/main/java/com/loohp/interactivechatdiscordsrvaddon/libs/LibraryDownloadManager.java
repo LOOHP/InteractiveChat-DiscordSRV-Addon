@@ -25,6 +25,10 @@ import com.loohp.interactivechat.utils.HTTPRequestUtils;
 import com.loohp.interactivechatdiscordsrvaddon.utils.TriConsumer;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -52,7 +56,12 @@ public class LibraryDownloadManager {
     }
 
     public synchronized void downloadLibraries(TriConsumer<Boolean, String, Double> progressListener) {
+        downloadLibrariesChecked(progressListener);
+    }
+
+    public synchronized boolean downloadLibrariesChecked(TriConsumer<Boolean, String, Double> progressListener) {
         ensureData();
+        boolean success = true;
         try {
             JSONObject libs = (JSONObject) data.get("libs");
             Set<String> jarNames = new HashSet<>();
@@ -65,11 +74,15 @@ public class LibraryDownloadManager {
                 String url = (String) details.get("url");
                 File jarFile = new File(libsFolder, jarName);
                 current += 1.0;
-                if (HTTPRequestUtils.download(jarFile, url)) {
+                if (downloadLibrary(jarFile, url)) {
                     progressListener.accept(true, jarName, (current / total) * 100);
                 } else {
+                    success = false;
                     progressListener.accept(false, jarName, (current / total) * 100);
                 }
+            }
+            if (!success) {
+                return false;
             }
             for (File jarFile : libsFolder.listFiles()) {
                 if (!jarNames.contains(jarFile.getName())) {
@@ -78,6 +91,23 @@ public class LibraryDownloadManager {
             }
         } catch (Exception e) {
             e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+
+    private boolean downloadLibrary(File jarFile, String url) throws IOException {
+        byte[] bytes = HTTPRequestUtils.download(url);
+        if (bytes == null) {
+            return false;
+        }
+        Path staged = Files.createTempFile(libsFolder.toPath(), "library-", ".tmp");
+        try {
+            Files.write(staged, bytes);
+            Files.move(staged, jarFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        } finally {
+            Files.deleteIfExists(staged);
         }
     }
 

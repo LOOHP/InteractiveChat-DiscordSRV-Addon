@@ -106,6 +106,11 @@ public class ResourceDownloadManager {
     }
 
     public synchronized void applyRename() {
+        renameResources();
+    }
+
+    private boolean renameResources() {
+        boolean success = true;
         JSONObject renameEntries = (JSONObject) data.get("rename-entries");
         for (Object obj : renameEntries.keySet()) {
             try {
@@ -118,11 +123,17 @@ public class ResourceDownloadManager {
                 }
             } catch (IOException e) {
                 e.printStackTrace();
+                success = false;
             }
         }
+        return success;
     }
 
     public synchronized void downloadResources(TriConsumer<TaskType, String, Double> progressListener) {
+        downloadResourcesChecked(progressListener);
+    }
+
+    public synchronized boolean downloadResourcesChecked(TriConsumer<TaskType, String, Double> progressListener) {
         ensureData();
         JSONObject client = (JSONObject) data.get("client-entries");
 
@@ -132,7 +143,8 @@ public class ResourceDownloadManager {
         double totalSize = HTTPRequestUtils.getContentSize(clientUrl);
         AtomicLong downloadedCount = new AtomicLong(0);
         AtomicBoolean hasFinished = new AtomicBoolean(false);
-        new Timer().schedule(new TimerTask() {
+        Timer timer = new Timer();
+        timer.schedule(new TimerTask() {
             @Override
             public void run() {
                 if (hasFinished.get()) {
@@ -142,10 +154,19 @@ public class ResourceDownloadManager {
                 progressListener.accept(TaskType.CLIENT_DOWNLOAD, "", ((double) downloadedCount.get() / totalSize) * 100);
             }
         }, 0, 200);
-        byte[] clientBytes = HTTPRequestUtils.download(clientUrl, downloadedCount);
-        hasFinished.set(true);
+        byte[] clientBytes;
+        try {
+            clientBytes = HTTPRequestUtils.download(clientUrl, downloadedCount);
+        } finally {
+            hasFinished.set(true);
+            timer.cancel();
+        }
+        if (clientBytes == null) {
+            return false;
+        }
         progressListener.accept(TaskType.CLIENT_DOWNLOAD, "", 1.0);
 
+        boolean extracted = false;
         try (ZipArchiveInputStream zip = new ZipArchiveInputStream(new ByteArrayInputStream(clientBytes), StandardCharsets.UTF_8.toString(), false, true, true)) {
             ZipEntry entry;
             while ((entry = zip.getNextZipEntry()) != null) {
@@ -169,12 +190,18 @@ public class ResourceDownloadManager {
                         file.delete();
                     }
                     FileUtils.copy(new ByteArrayInputStream(currentEntry), file);
+                    extracted = true;
                 }
             }
         } catch (Exception e) {
             e.printStackTrace();
+            return false;
+        }
+        if (!extracted) {
+            return false;
         }
 
+        boolean success = true;
         JSONObject downloadedEntries = (JSONObject) data.get("downloaded-entries");
         int size = downloadedEntries.size();
         int i = 0;
@@ -191,14 +218,24 @@ public class ResourceDownloadManager {
             File folder = value.isEmpty() || value.equals("/") ? packFolder : new File(packFolder, value);
             folder.mkdirs();
             File file = new File(folder, fileName);
-            if (file.exists()) {
-                file.delete();
+            try {
+                byte[] bytes = HTTPRequestUtils.download(key);
+                if (bytes == null) {
+                    throw new IOException("Unable to download " + key);
+                }
+                Files.write(file.toPath(), bytes);
+            } catch (IOException e) {
+                e.printStackTrace();
+                success = false;
             }
-            HTTPRequestUtils.download(file, key);
         }
 
-        applyRename();
+        success = renameResources() && success;
+        if (!success) {
+            return false;
+        }
         progressListener.accept(TaskType.DONE, "", 100.0);
+        return true;
     }
 
     public synchronized void downloadLanguages(TriConsumer<TaskType, String, Double> progressListener) {

@@ -40,11 +40,12 @@ import org.bukkit.command.CommandSender;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.text.DecimalFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -74,24 +75,9 @@ public class AssetsDownloader {
         }
         try {
             File hashes = new File(rootFolder, "hashes.json");
-            if (!hashes.exists()) {
-                try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(Files.newOutputStream(hashes.toPath()), StandardCharsets.UTF_8))) {
-                    pw.println("{}");
-                    pw.flush();
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            }
-
-            JSONObject json;
-            try (InputStreamReader hashReader = new InputStreamReader(Files.newInputStream(hashes.toPath()), StandardCharsets.UTF_8)) {
-                json = (JSONObject) new JSONParser().parse(hashReader);
-            } catch (Throwable e) {
-                new RuntimeException("Invalid hashes.json! It will be reset.", e).printStackTrace();
-                json = new JSONObject();
-            }
-            String oldHash = InteractiveChatDiscordSrvAddon.plugin.defaultResourceHash = json.containsKey("Default") ? json.get("Default").toString() : "EMPTY";
-            String oldVersion = json.containsKey("version") ? json.get("version").toString() : "EMPTY";
+            JSONObject json = readHashes(hashes);
+            Object oldHash = json.get("Default");
+            String version = InteractiveChatDiscordSrvAddon.plugin.getDescription().getVersion();
 
             File defaultAssetsFolder = new File(rootFolder + "/built-in", "Default");
             defaultAssetsFolder.mkdirs();
@@ -100,7 +86,9 @@ public class AssetsDownloader {
 
             String hash = downloadManager.getHash();
 
-            if (force || !hash.equals(oldHash) || !InteractiveChatDiscordSrvAddon.plugin.getDescription().getVersion().equals(oldVersion)) {
+            if (force || !hash.equals(oldHash) || !version.equals(json.get("DefaultVersion")) || !new File(defaultAssetsFolder, "version.json").isFile()) {
+                json.remove("Default");
+                writeHashes(hashes, json);
                 if (clean) {
                     InteractiveChatDiscordSrvAddon.plugin.sendMessage(ChatColor.AQUA + "[ICDiscordSrvAddon] Cleaning old default resources!", senders);
                     FileUtils.removeFolderRecursively(defaultAssetsFolder);
@@ -114,7 +102,7 @@ public class AssetsDownloader {
                     InteractiveChatDiscordSrvAddon.plugin.sendMessage(ChatColor.AQUA + "[ICDiscordSrvAddon] Plugin version changed! Re-downloading default resources! Please wait... (" + oldHash + " -> " + hash + ")", senders);
                 }
 
-                downloadManager.downloadResources((type, fileName, percentage) -> {
+                if (!downloadManager.downloadResourcesChecked((type, fileName, percentage) -> {
                     switch (type) {
                         case CLIENT_DOWNLOAD:
                             if (!InteractiveChatDiscordSrvAddon.plugin.reducedAssetsDownloadInfo && percentage == 0.0) {
@@ -135,7 +123,13 @@ public class AssetsDownloader {
                             Bukkit.getConsoleSender().sendMessage(ChatColor.AQUA + "[ICDiscordSrvAddon] Done!");
                             break;
                     }
-                });
+                })) {
+                    Bukkit.getConsoleSender().sendMessage(ChatColor.RED + "[ICDiscordSrvAddon] Default resource download incomplete. It will retry on the next reload.");
+                    return;
+                }
+                json.put("Default", hash);
+                json.put("DefaultVersion", version);
+                writeHashes(hashes, json);
             }
 
             downloadManager.downloadExtras(() -> {
@@ -146,16 +140,6 @@ public class AssetsDownloader {
 
             InteractiveChatDiscordSrvAddon.plugin.defaultResourceHash = hash;
 
-            json.put("Default", hash);
-            json.put("version", InteractiveChatDiscordSrvAddon.plugin.getDescription().getVersion());
-
-            try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(Files.newOutputStream(hashes.toPath()), StandardCharsets.UTF_8))) {
-                Gson g = new GsonBuilder().setPrettyPrinting().create();
-                pw.println(g.toJson(new JsonParser().parse(json.toString())));
-                pw.flush();
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
         } catch (Exception e) {
             e.printStackTrace();
         } finally {
@@ -230,44 +214,35 @@ public class AssetsDownloader {
     }
 
     public static void loadLibraries(File rootFolder) {
+        LOCK.lock();
         try {
             File hashes = new File(rootFolder, "hashes.json");
-            if (!hashes.exists()) {
-                try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(Files.newOutputStream(hashes.toPath()), StandardCharsets.UTF_8))) {
-                    pw.println("{}");
-                    pw.flush();
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            }
-
-            JSONObject json;
-            try (InputStreamReader hashReader = new InputStreamReader(Files.newInputStream(hashes.toPath()), StandardCharsets.UTF_8)) {
-                json = (JSONObject) new JSONParser().parse(hashReader);
-            } catch (Throwable e) {
-                new RuntimeException("Invalid hashes.json! It will be reset.", e).printStackTrace();
-                json = new JSONObject();
-            }
-            String oldHash = InteractiveChatDiscordSrvAddon.plugin.defaultResourceHash = json.containsKey("libs") ? json.get("libs").toString() : "EMPTY";
-            String oldVersion = json.containsKey("version") ? json.get("version").toString() : "EMPTY";
+            JSONObject json = readHashes(hashes);
+            String version = InteractiveChatDiscordSrvAddon.plugin.getDescription().getVersion();
 
             File libsFolder = new File(rootFolder, "libs");
             libsFolder.mkdirs();
 
             LibraryDownloadManager downloadManager = new LibraryDownloadManager(libsFolder);
 
-            String hash = "N/A";
             try {
-                hash = downloadManager.getHash();
+                String hash = downloadManager.getHash();
 
-                if (!hash.equals(oldHash) || !InteractiveChatDiscordSrvAddon.plugin.getDescription().getVersion().equals(oldVersion)) {
-                    downloadManager.downloadLibraries((result, jarName, percentage) -> {
+                if (!hash.equals(json.get("libs")) || !version.equals(json.get("libsVersion"))) {
+                    json.remove("libs");
+                    writeHashes(hashes, json);
+                    boolean success = downloadManager.downloadLibrariesChecked((result, jarName, percentage) -> {
                         if (result) {
                             Bukkit.getConsoleSender().sendMessage("[ICDiscordSrvAddon] Downloaded library \"" + jarName + "\"");
                         } else {
                             Bukkit.getConsoleSender().sendMessage(ChatColor.RED + "[ICDiscordSrvAddon] Unable to download library \"" + jarName + "\"");
                         }
                     });
+                    if (success) {
+                        json.put("libs", hash);
+                        json.put("libsVersion", version);
+                        writeHashes(hashes, json);
+                    }
                 }
             } catch (Throwable e) {
                 Bukkit.getConsoleSender().sendMessage(ChatColor.RED + "[ICDiscordSrvAddon] Error while downloading libraries");
@@ -292,18 +267,36 @@ public class AssetsDownloader {
                 }
             });
 
-            json.put("libs", hash);
-            json.put("version", InteractiveChatDiscordSrvAddon.plugin.getDescription().getVersion());
-
-            try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(Files.newOutputStream(hashes.toPath()), StandardCharsets.UTF_8))) {
-                Gson g = new GsonBuilder().setPrettyPrinting().create();
-                pw.println(g.toJson(new JsonParser().parse(json.toString())));
-                pw.flush();
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
         } catch (Exception e) {
             e.printStackTrace();
+        } finally {
+            LOCK.unlock();
+        }
+    }
+
+    private static JSONObject readHashes(File hashes) {
+        if (hashes.isFile()) {
+            try (InputStreamReader reader = new InputStreamReader(Files.newInputStream(hashes.toPath()), StandardCharsets.UTF_8)) {
+                Object cached = new JSONParser().parse(reader);
+                if (cached instanceof JSONObject) {
+                    return (JSONObject) cached;
+                }
+            } catch (IOException | com.loohp.interactivechat.libs.org.json.simple.parser.ParseException e) {
+                e.printStackTrace();
+            }
+        }
+        return new JSONObject();
+    }
+
+    private static void writeHashes(File hashes, JSONObject json) throws IOException {
+        Path target = hashes.toPath();
+        Path staged = Files.createTempFile(target.toAbsolutePath().getParent(), "hashes-", ".tmp");
+        try {
+            Gson gson = new GsonBuilder().setPrettyPrinting().create();
+            Files.write(staged, gson.toJson(new JsonParser().parse(json.toString())).getBytes(StandardCharsets.UTF_8));
+            Files.move(staged, target, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(staged);
         }
     }
 
