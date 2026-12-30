@@ -31,6 +31,10 @@ ToolTipSettings:
   ShowMapScale: true
   ShowFireworkRocketDetailsInCrossbow: true
   ShowAdvanceDetails: true
+  #Whether to split long lines in item tooltips like the Minecraft 26.4+ client does
+  #When true, the "split_lines" option in the "tooltip_display" component of the item is respected
+  #When false, item tooltip lines are never split
+  SplitLongLines: true
 
 #Choose what to include when sharing items and inventories to discord
 DiscordItemDetailsAndInteractions:
